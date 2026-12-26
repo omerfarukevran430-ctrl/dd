@@ -1,0 +1,1028 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Backrooms - 24-Bit</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0d0c08;
+    font-family: Consolas, "Courier New", monospace;
+    user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    cursor: crosshair;
+  }
+  #hud {
+    position: fixed;
+    top: 14px;
+    left: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    z-index: 10;
+    pointer-events: none;
+  }
+  .bar {
+    width: 230px;
+    height: 22px;
+    background: rgba(18, 18, 22, 0.85);
+    border: 1px solid rgba(190, 175, 115, 0.65);
+    position: relative;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    width: 100%;
+    transition: width 0.06s linear;
+  }
+  .bar span {
+    position: absolute;
+    inset: 0 8px;
+    display: flex;
+    align-items: center;
+    font-size: 12px;
+    font-weight: bold;
+    color: #f4f1e2;
+    text-shadow: 1px 1px 2px #000;
+  }
+  #stamina-fill { background: linear-gradient(90deg, #2d7a4c, #52b777); }
+  #sanity-fill  { background: linear-gradient(90deg, #6a388c, #a55eea); }
+  #keys-fill    { background: linear-gradient(90deg, #b88618, #f5c242); }
+  #hide-badge {
+    display: none;
+    padding: 5px 8px;
+    background: rgba(35, 78, 118, 0.9);
+    border: 1px solid rgba(135, 195, 245, 0.75);
+    color: #eaf6ff;
+    font-size: 12px;
+    font-weight: bold;
+  }
+  #prompt {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    padding: 8px 12px;
+    background: rgba(15, 15, 18, 0.82);
+    border: 1px solid rgba(235, 215, 130, 0.6);
+    color: #fff0a8;
+    font-size: 13px;
+    font-weight: bold;
+    z-index: 10;
+    pointer-events: none;
+    display: none;
+  }
+  #end-screen {
+    position: fixed;
+    inset: 0;
+    background: rgba(8, 8, 10, 0.94);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    z-index: 20;
+    text-align: center;
+    padding: 20px;
+  }
+  #end-screen h1 {
+    font-size: 32px;
+    letter-spacing: 1px;
+  }
+  #end-screen button {
+    padding: 10px 22px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: bold;
+    background: #2b281b;
+    color: #f7df8b;
+    border: 1px solid #d9b648;
+    cursor: pointer;
+  }
+  #end-screen button:hover { background: #3d3824; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud">
+  <div class="bar"><div id="stamina-fill" class="bar-fill"></div><span id="stamina-txt">STAMINA: 100%</span></div>
+  <div class="bar"><div id="sanity-fill" class="bar-fill"></div><span id="sanity-txt">AKIL SAGLIGI: 100%</span></div>
+  <div class="bar"><div id="keys-fill" class="bar-fill"></div><span id="keys-txt">KALAN ANAHTAR: 8 / 8</span></div>
+  <div id="hide-badge">BARAJ KAPAGINDA (Q/E/I/K BAK, R CIK)</div>
+</div>
+
+<div id="prompt"></div>
+
+<div id="end-screen">
+  <h1 id="end-title"></h1>
+  <button id="restart-btn">YENIDEN BASLA</button>
+</div>
+
+<script>
+(() => {
+  const MAP_SIZE = 32;
+  const TEX_SIZE = 128;
+  const TEX_MASK = 127;
+  const TOTAL_KEYS = 8;
+  const JUMPSCARE_DURATION = 1.05;
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d", { alpha: false });
+
+  const staminaFill = document.getElementById("stamina-fill");
+  const sanityFill  = document.getElementById("sanity-fill");
+  const keysFill    = document.getElementById("keys-fill");
+  const staminaTxt  = document.getElementById("stamina-txt");
+  const sanityTxt   = document.getElementById("sanity-txt");
+  const keysTxt     = document.getElementById("keys-txt");
+  const hideBadge   = document.getElementById("hide-badge");
+  const promptEl    = document.getElementById("prompt");
+  const endScreen   = document.getElementById("end-screen");
+  const endTitle    = document.getElementById("end-title");
+  const restartBtn  = document.getElementById("restart-btn");
+
+  function hashU32(x) {
+    x >>>= 0;
+    x ^= x >>> 16;
+    x = Math.imul(x, 0x7feb352d);
+    x ^= x >>> 15;
+    x = Math.imul(x, 0x846ca68b);
+    x ^= x >>> 16;
+    return x >>> 0;
+  }
+
+  function hash2(x, y) {
+    return hashU32(Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) / 4294967295;
+  }
+
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+  }
+
+  const GLYPHS = {
+    A: [0x0E,0x11,0x11,0x1F,0x11,0x11,0x11],
+    B: [0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E],
+    C: [0x0E,0x11,0x10,0x10,0x10,0x11,0x0E],
+    D: [0x1E,0x11,0x11,0x11,0x11,0x11,0x1E],
+    E: [0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F],
+    G: [0x0E,0x11,0x10,0x17,0x11,0x11,0x0F],
+    H: [0x11,0x11,0x11,0x1F,0x11,0x11,0x11],
+    I: [0x1F,0x04,0x04,0x04,0x04,0x04,0x1F],
+    K: [0x11,0x12,0x14,0x18,0x14,0x12,0x11],
+    L: [0x10,0x10,0x10,0x10,0x10,0x10,0x1F],
+    M: [0x11,0x1B,0x15,0x15,0x11,0x11,0x11],
+    N: [0x11,0x19,0x15,0x13,0x11,0x11,0x11],
+    O: [0x0E,0x11,0x11,0x11,0x11,0x11,0x0E],
+    R: [0x1E,0x11,0x11,0x1E,0x14,0x12,0x11],
+    S: [0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E],
+    T: [0x1F,0x04,0x04,0x04,0x04,0x04,0x04],
+    U: [0x11,0x11,0x11,0x11,0x11,0x11,0x0E],
+    Y: [0x11,0x11,0x0A,0x04,0x04,0x04,0x04],
+    Z: [0x1F,0x01,0x02,0x04,0x08,0x10,0x1F],
+    "1": [0x04,0x0C,0x04,0x04,0x04,0x04,0x0E],
+    "9": [0x0E,0x11,0x11,0x0F,0x01,0x11,0x0E],
+    "5": [0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E],
+    " ": [0,0,0,0,0,0,0]
+  };
+
+  function drawTextToWall(tex, line1, line2, startY, scale) {
+    const drawLine = (txt, py) => {
+      if (!txt) return;
+      const totalW = txt.length * 6 * scale;
+      const startX = Math.max(4, Math.floor((TEX_SIZE - totalW) / 2));
+      for (let i = 0; i < txt.length; i++) {
+        const g = GLYPHS[txt[i]] || GLYPHS[" "];
+        const gx = startX + i * 6 * scale;
+        for (let row = 0; row < 7; row++) {
+          for (let col = 0; col < 5; col++) {
+            if (g[row] & (1 << (4 - col))) {
+              for (let sy = 0; sy < scale; sy++) {
+                for (let sx = 0; sx < scale; sx++) {
+                  const tx = gx + col * scale + sx;
+                  const ty = py + row * scale + sy;
+                  if (tx >= 0 && tx < TEX_SIZE && ty >= 0 && ty < TEX_SIZE) {
+                    const idx = (ty * TEX_SIZE + tx) * 3;
+                    tex[idx]     = tex[idx] * 0.18 + 26;
+                    tex[idx + 1] = tex[idx + 1] * 0.12 + 6;
+                    tex[idx + 2] = tex[idx + 2] * 0.10 + 4;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+    drawLine(line1, startY);
+    drawLine(line2, startY + 7 * scale + 6);
+  }
+
+  function buildTextures() {
+    const n = TEX_SIZE * TEX_SIZE * 3;
+    const wall1 = new Uint8Array(n);
+    const gateTex = new Uint8Array(n);
+    const floorTex = new Uint8Array(n);
+    const ceilTex = new Uint8Array(n);
+
+    for (let y = 0; y < TEX_SIZE; y++) {
+      for (let x = 0; x < TEX_SIZE; x++) {
+        const idx = (y * TEX_SIZE + x) * 3;
+        const n1 = hash2(x, y) - 0.5;
+        const n2 = hash2(x >> 2, y >> 2) - 0.5;
+        const fine = hash2(x * 3 + 1, y * 5 + 2) - 0.5;
+        const stripe = (x % 16 < 3) ? -16 : ((x % 16 === 8) ? 7 : 0);
+        const damp = Math.max(0, (y - 72) / 56);
+
+        let r = 196 + stripe + n1 * 11 + n2 * 13 + fine * 6 - damp * 40;
+        let g = 175 + stripe + n1 * 10 + n2 * 12 + fine * 5 - damp * 36;
+        let b = 95  + stripe * 0.6 + n1 * 7 - damp * 22;
+
+        if (y === 113 || y === 114) {
+          r = 46; g = 40; b = 24;
+        } else if (y >= 115) {
+          r = 66 + n1 * 6;
+          g = 56 + n1 * 5;
+          b = 32 + n1 * 4;
+        }
+
+        wall1[idx]     = clamp(r, 0, 255);
+        wall1[idx + 1] = clamp(g, 0, 255);
+        wall1[idx + 2] = clamp(b, 0, 255);
+
+        const rib = ((y % 16) < 3) ? -32 : 0;
+        const seam = ((x % 32) < 2) ? -38 : 0;
+        const louver = (y >= 46 && y <= 82 && (y % 6) < 2) ? -62 : 0;
+        const rust = (y > 70 && hash2(x >> 1, y >> 2) > 0.52) ? 28 : 0;
+        gateTex[idx]     = clamp(90 + rib + seam + louver + rust + n1 * 9, 0, 255);
+        gateTex[idx + 1] = clamp(100 + rib + seam + louver + n1 * 9, 0, 255);
+        gateTex[idx + 2] = clamp(106 + rib + seam + louver + n1 * 9, 0, 255);
+
+        const cf = n1 * 18 + n2 * 12 + fine * 6;
+        const weave = (((x + y) % 4) === 0) ? -7 : 4;
+        floorTex[idx]     = clamp(80 + cf + weave, 0, 255);
+        floorTex[idx + 1] = clamp(70 + cf + weave, 0, 255);
+        floorTex[idx + 2] = clamp(44 + cf * 0.75 + weave * 0.6, 0, 255);
+
+        const lamp = (x >= 24 && x <= 104 && y >= 44 && y <= 84);
+        const grid = ((x % 32 === 0) || (y % 32 === 0)) ? -22 : 0;
+        if (lamp) {
+          ceilTex[idx] = 252;
+          ceilTex[idx + 1] = 246;
+          ceilTex[idx + 2] = 212;
+        } else {
+          const ac = n1 * 14 + n2 * 10 + grid;
+          ceilTex[idx]     = clamp(140 + ac, 0, 255);
+          ceilTex[idx + 1] = clamp(132 + ac, 0, 255);
+          ceilTex[idx + 2] = clamp(102 + ac, 0, 255);
+        }
+      }
+    }
+
+    const wall2 = new Uint8Array(wall1);
+    const wall3 = new Uint8Array(wall1);
+    drawTextToWall(wall2, "BURADAN KACAMAZSIN", "KACMAK MUMKUN DEGIL", 24, 1);
+    drawTextToWall(wall2, "HASAN EMMIOGLU BURADAYDI", "1995", 62, 1);
+    drawTextToWall(wall3, "BURADAN KACAMAZSIN", "KACMAK MUMKUN DEGIL", 18, 2);
+    drawTextToWall(wall3, "HASAN EMMIOGLU 1995", "", 68, 2);
+
+    return { wall1, wall2, wall3, gateTex, floorTex, ceilTex };
+  }
+
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      audioCtx = new AC();
+    }
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume();
+    }
+    return audioCtx;
+  }
+
+  function playBreath(heavy) {
+    try {
+      const ctxA = ensureAudio();
+      if (!ctxA) return;
+      const dur = heavy ? 0.36 : 0.48;
+      const len = Math.floor(ctxA.sampleRate * dur);
+      const buf = ctxA.createBuffer(1, len, ctxA.sampleRate);
+      const data = buf.getChannelData(0);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const u = i / len;
+        const env = Math.sin(u * Math.PI);
+        const n = Math.random() * 2 - 1;
+        lp = lp * 0.78 + n * 0.22;
+        data[i] = lp * env * (heavy ? 0.32 : 0.16);
+      }
+      const src = ctxA.createBufferSource();
+      src.buffer = buf;
+
+      const filter = ctxA.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = heavy ? 620 : 420;
+      filter.Q.value = 1.4;
+
+      src.connect(filter);
+      filter.connect(ctxA.destination);
+      src.start();
+    } catch (_) {}
+  }
+
+  function playJumpscareSound() {
+    try {
+      const ctxA = ensureAudio();
+      if (!ctxA) return;
+      const dur = JUMPSCARE_DURATION;
+      const len = Math.floor(ctxA.sampleRate * dur);
+      const buf = ctxA.createBuffer(1, len, ctxA.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const t = i / ctxA.sampleRate;
+        const env = Math.pow(1 - t / dur, 1.4);
+        const screech = Math.sin(2 * Math.PI * (520 + Math.sin(t * 95) * 290) * t);
+        const sub = Math.sin(2 * Math.PI * (95 + Math.cos(t * 42) * 35) * t);
+        const grit = Math.random() * 2 - 1;
+        data[i] = clamp((screech * 0.45 + sub * 0.45 + grit * 0.55) * env * 0.9, -1, 1);
+      }
+      const src = ctxA.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctxA.destination);
+      src.start();
+    } catch (_) {}
+  }
+
+  const textures = buildTextures();
+
+  const state = {
+    viewW: 960,
+    viewH: 600,
+    map: new Uint8Array(MAP_SIZE * MAP_SIZE),
+    px: 2.5,
+    py: 2.5,
+    dirX: 1.0,
+    dirY: 0.0,
+    planeX: 0.0,
+    planeY: 0.66,
+    pitch: 0.0, // Yukari/asagi bakis ofseti (-0.45 .. +0.45)
+    bobPhase: 0.0,
+    stamina: 100.0,
+    sanity: 100.0,
+    isSprinting: false,
+    isHidden: false,
+    jumpscareActive: false,
+    jumpscareTimer: 0.0,
+    keys: [],
+    gates: [],
+    ex: 14.5,
+    ey: 14.5,
+    eTargetX: 8.5,
+    eTargetY: 8.5,
+    ePatrolTimer: 0.0,
+    eTwitch: 0.0,
+    breathTimer: 0.0,
+    gameOver: false,
+    won: false,
+    timeSec: 0.0,
+    keysDown: Object.create(null),
+    rPrev: false,
+    pPrev: false,
+    lastMouseX: null,
+    lastMouseY: null
+  };
+
+  let imgData = null;
+  let pixels = null;
+  let buf24 = null; // 24-bit RGB kanal bufferi (3 byte / piksel)
+  let zBuf = null;
+
+  function resize() {
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 1.5);
+    state.viewW = Math.max(480, Math.floor(window.innerWidth * dpr));
+    state.viewH = Math.max(320, Math.floor(window.innerHeight * dpr));
+    canvas.width = state.viewW;
+    canvas.height = state.viewH;
+    imgData = ctx.createImageData(state.viewW, state.viewH);
+    pixels = imgData.data;
+    buf24 = new Uint8Array(state.viewW * state.viewH * 3);
+    zBuf = new Float32Array(state.viewW);
+  }
+
+  function buildWorld() {
+    for (let y = 0; y < MAP_SIZE; y++) {
+      for (let x = 0; x < MAP_SIZE; x++) {
+        if (x === 0 || y === 0 || x === MAP_SIZE - 1 || y === MAP_SIZE - 1) {
+          state.map[y * MAP_SIZE + x] = (hash2(x * 31 + 3, y * 37 + 7) < 0.25) ? 2 : 1;
+          continue;
+        }
+        const r = hash2(x * 13 + 7, y * 17 + 3);
+        const wallX = (x % 5 === 0) && (y % 5 !== 2);
+        const wallY = (y % 5 === 0) && (x % 5 !== 2);
+        const pillar = (x % 4 === 2 && y % 4 === 2 && r < 0.55);
+
+        if ((wallX && r < 0.68) || (wallY && r < 0.68) || pillar) {
+          const tr = hash2(x * 41 + 19, y * 43 + 23);
+          if (tr < 0.22) state.map[y * MAP_SIZE + x] = 2;
+          else if (tr < 0.34) state.map[y * MAP_SIZE + x] = 3;
+          else state.map[y * MAP_SIZE + x] = 1;
+        } else {
+          state.map[y * MAP_SIZE + x] = 0;
+        }
+      }
+    }
+
+    for (let y = 1; y <= 4; y++) {
+      for (let x = 1; x <= 4; x++) {
+        state.map[y * MAP_SIZE + x] = 0;
+      }
+    }
+
+    state.gates = [];
+    const gateCoords = [
+      [6, 2], [10, 6], [15, 3], [20, 10], [8, 16], [22, 20], [14, 24], [25, 8]
+    ];
+    for (const [gx, gy] of gateCoords) {
+      state.map[gy * MAP_SIZE + gx] = 4;
+      state.gates.push({ x: gx, y: gy });
+    }
+
+    state.keys = [];
+    let placed = 0;
+    for (let attempt = 0; attempt < 500 && placed < TOTAL_KEYS; attempt++) {
+      const kx = 3 + Math.floor(hash2(attempt * 19 + 11, placed * 31 + 5) * (MAP_SIZE - 6));
+      const ky = 3 + Math.floor(hash2(placed * 23 + 7, attempt * 29 + 13) * (MAP_SIZE - 6));
+      if (state.map[ky * MAP_SIZE + kx] === 0) {
+        let ok = Math.hypot(kx + 0.5 - state.px, ky + 0.5 - state.py) > 4.0;
+        for (const k of state.keys) {
+          if (Math.hypot(k.x - (kx + 0.5), k.y - (ky + 0.5)) < 3.5) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          state.keys.push({ x: kx + 0.5, y: ky + 0.5, collected: false });
+          placed++;
+        }
+      }
+    }
+
+    state.px = 2.5;
+    state.py = 2.5;
+    state.dirX = 1.0;
+    state.dirY = 0.0;
+    state.planeX = 0.0;
+    state.planeY = 0.66;
+    state.pitch = 0.0;
+    state.stamina = 100.0;
+    state.sanity = 100.0;
+    state.isSprinting = false;
+    state.isHidden = false;
+    state.jumpscareActive = false;
+    state.jumpscareTimer = 0.0;
+    state.ex = 14.5;
+    state.ey = 14.5;
+    state.eTargetX = 8.5;
+    state.eTargetY = 8.5;
+    state.ePatrolTimer = 0.0;
+    state.gameOver = false;
+    state.won = false;
+    endScreen.style.display = "none";
+  }
+
+  function canWalk(x, y) {
+    const mx = Math.floor(x);
+    const my = Math.floor(y);
+    if (mx < 0 || my < 0 || mx >= MAP_SIZE || my >= MAP_SIZE) return false;
+    return state.map[my * MAP_SIZE + mx] === 0;
+  }
+
+  function rotatePlayer(angle) {
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const odx = state.dirX;
+    state.dirX = state.dirX * c - state.dirY * s;
+    state.dirY = odx * s + state.dirY * c;
+    const opx = state.planeX;
+    state.planeX = state.planeX * c - state.planeY * s;
+    state.planeY = opx * s + state.planeY * c;
+  }
+
+  function pitchPlayer(delta) {
+    state.pitch = clamp(state.pitch + delta, -0.45, 0.45);
+  }
+
+  function findNearbyGate(maxDist) {
+    let best = -1;
+    let bestD = maxDist;
+    for (let i = 0; i < state.gates.length; i++) {
+      const d = Math.hypot(state.gates[i].x + 0.5 - state.px, state.gates[i].y + 0.5 - state.py);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  function findNearbyKey(maxDist) {
+    let best = -1;
+    let bestD = maxDist;
+    for (let i = 0; i < state.keys.length; i++) {
+      if (state.keys[i].collected) continue;
+      const d = Math.hypot(state.keys[i].x - state.px, state.keys[i].y - state.py);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  function triggerSanityJumpscare() {
+    if (state.jumpscareActive || state.gameOver || state.won) return;
+    state.sanity = 0;
+    state.isHidden = false;
+    state.pitch = 0;
+    state.jumpscareActive = true;
+    state.jumpscareTimer = JUMPSCARE_DURATION;
+    state.ex = state.px + state.dirX * 1.15;
+    state.ey = state.py + state.dirY * 1.15;
+    playJumpscareSound();
+  }
+
+  function finishGame(won) {
+    state.won = won;
+    state.gameOver = !won;
+    state.jumpscareActive = false;
+    endScreen.style.display = "flex";
+    endTitle.style.color = won ? "#86e59a" : "#e84a4a";
+    endTitle.textContent = won ? "8 ANAHTARI TOPLADIN!" : "YAKALANDIN - BURADAN KACAMAZSIN";
+  }
+
+  function update(dt) {
+    if (state.gameOver || state.won) return;
+    state.timeSec += dt;
+
+    if (state.jumpscareActive) {
+      state.jumpscareTimer -= dt;
+      state.eTwitch += dt * 45;
+      state.ex = state.px + state.dirX * (0.95 + Math.sin(state.timeSec * 60) * 0.12);
+      state.ey = state.py + state.dirY * (0.95 + Math.cos(state.timeSec * 60) * 0.12);
+      if (state.jumpscareTimer <= 0) {
+        finishGame(false);
+      }
+      return;
+    }
+
+    const rDown = !!state.keysDown["KeyR"];
+    const pDown = !!state.keysDown["KeyP"];
+
+    if (rDown && !state.rPrev) {
+      if (state.isHidden) {
+        state.isHidden = false;
+      } else if (findNearbyGate(1.85) >= 0) {
+        state.isHidden = true;
+        state.isSprinting = false;
+        playBreath(true);
+      }
+    }
+    state.rPrev = rDown;
+
+    if (pDown && !state.pPrev && !state.isHidden) {
+      const kIdx = findNearbyKey(1.65);
+      if (kIdx >= 0) {
+        state.keys[kIdx].collected = true;
+        const count = state.keys.filter(k => k.collected).length;
+        if (count >= TOTAL_KEYS) finishGame(true);
+      }
+    }
+    state.pPrev = pDown;
+
+    const rotSpeed = (state.isHidden ? 1.45 : 2.35) * dt;
+    if (state.keysDown["KeyQ"] || state.keysDown["ArrowLeft"]) rotatePlayer(-rotSpeed);
+    if (state.keysDown["KeyE"] || state.keysDown["ArrowRight"]) rotatePlayer(rotSpeed);
+
+    // Yukari / asagi bakma (I: yukari, K: asagi)
+    const pitchSpeed = 1.15 * dt;
+    if (state.keysDown["KeyI"]) pitchPlayer(pitchSpeed);
+    if (state.keysDown["KeyK"]) pitchPlayer(-pitchSpeed);
+
+    let moving = false;
+    if (!state.isHidden) {
+      let mx = 0, my = 0;
+      if (state.keysDown["KeyW"] || state.keysDown["ArrowUp"])    { mx += state.dirX; my += state.dirY; }
+      if (state.keysDown["KeyS"] || state.keysDown["ArrowDown"])  { mx -= state.dirX; my -= state.dirY; }
+      if (state.keysDown["KeyA"]) { mx -= state.planeX; my -= state.planeY; }
+      if (state.keysDown["KeyD"]) { mx += state.planeX; my += state.planeY; }
+
+      moving = (mx !== 0 || my !== 0);
+      const wantsSprint = moving && (state.keysDown["ControlLeft"] || state.keysDown["ControlRight"]);
+      state.isSprinting = wantsSprint && state.stamina > 1.5;
+
+      if (state.isSprinting) {
+        state.stamina = clamp(state.stamina - 28 * dt, 0, 100);
+      } else {
+        state.stamina = clamp(state.stamina + 14 * dt, 0, 100);
+      }
+
+      if (moving) {
+        const len = Math.hypot(mx, my);
+        const speed = (state.isSprinting ? 4.5 : 2.6) * dt;
+        const dx = (mx / len) * speed;
+        const dy = (my / len) * speed;
+        const pad = 0.24;
+        if (canWalk(state.px + dx + (dx > 0 ? pad : -pad), state.py)) state.px += dx;
+        if (canWalk(state.px, state.py + dy + (dy > 0 ? pad : -pad))) state.py += dy;
+        state.bobPhase += dt * (state.isSprinting ? 13.0 : 8.2);
+      } else {
+        state.bobPhase = 0;
+      }
+    } else {
+      state.stamina = clamp(state.stamina + 18 * dt, 0, 100);
+    }
+
+    const distToPlayer = Math.hypot(state.px - state.ex, state.py - state.ey);
+    state.eTwitch += dt * (15 + (distToPlayer < 8 ? 20 : 0));
+    state.ePatrolTimer -= dt;
+
+    if (!state.isHidden && distToPlayer < 16) {
+      state.eTargetX = state.px;
+      state.eTargetY = state.py;
+    } else if (state.ePatrolTimer <= 0 || Math.hypot(state.eTargetX - state.ex, state.eTargetY - state.ey) < 1.2) {
+      const seed = Math.floor(state.timeSec * 100) + 17;
+      for (let t = 0; t < 40; t++) {
+        const tx = 2 + Math.floor(hash2(seed + t * 7, t * 13 + 3) * (MAP_SIZE - 4));
+        const ty = 2 + Math.floor(hash2(t * 19 + 5, seed + t * 11) * (MAP_SIZE - 4));
+        if (state.map[ty * MAP_SIZE + tx] === 0) {
+          state.eTargetX = tx + 0.5;
+          state.eTargetY = ty + 0.5;
+          break;
+        }
+      }
+      state.ePatrolTimer = 4.5 + hash2(seed, 99) * 4.5;
+    }
+
+    const tdx = state.eTargetX - state.ex;
+    const tdy = state.eTargetY - state.ey;
+    const tLen = Math.hypot(tdx, tdy);
+    if (tLen > 0.001) {
+      const eSpeed = ((!state.isHidden && distToPlayer < 12) ? 2.0 : 1.3) * dt;
+      const sx = (tdx / tLen) * eSpeed;
+      const sy = (tdy / tLen) * eSpeed;
+      if (canWalk(state.ex + sx, state.ey)) state.ex += sx;
+      if (canWalk(state.ex, state.ey + sy)) state.ey += sy;
+    }
+
+    const proximity = clamp(1 - (distToPlayer - 1.5) / 10, 0, 1);
+    if (proximity > 0.25) {
+      state.sanity = clamp(state.sanity - proximity * (state.isHidden ? 2.5 : 9) * dt, 0, 100);
+    } else {
+      state.sanity = clamp(state.sanity + 2 * dt, 0, 100);
+    }
+
+    if (state.sanity <= 0) {
+      triggerSanityJumpscare();
+      return;
+    }
+
+    const heavyBreath = state.isSprinting || state.stamina < 32 || proximity > 0.55 || state.isHidden;
+    state.breathTimer -= dt;
+    if (state.breathTimer <= 0 && (moving || heavyBreath)) {
+      playBreath(heavyBreath);
+      state.breathTimer = heavyBreath ? 1.15 : 2.6;
+    }
+
+    if (!state.isHidden && distToPlayer < 1.05) {
+      finishGame(false);
+    }
+  }
+
+  function put24(x, y, r, g, b) {
+    if (x < 0 || x >= state.viewW || y < 0 || y >= state.viewH) return;
+    const idx = (y * state.viewW + x) * 3;
+    buf24[idx]     = clamp(r, 0, 255);
+    buf24[idx + 1] = clamp(g, 0, 255);
+    buf24[idx + 2] = clamp(b, 0, 255);
+  }
+
+  function blend24(x, y, r, g, b, alpha) {
+    if (x < 0 || x >= state.viewW || y < 0 || y >= state.viewH) return;
+    const a = clamp(alpha, 0, 1);
+    const idx = (y * state.viewW + x) * 3;
+    buf24[idx]     = clamp(buf24[idx] * (1 - a) + r * a, 0, 255);
+    buf24[idx + 1] = clamp(buf24[idx + 1] * (1 - a) + g * a, 0, 255);
+    buf24[idx + 2] = clamp(buf24[idx + 2] * (1 - a) + b * a, 0, 255);
+  }
+
+  function render() {
+    const w = state.viewW;
+    const h = state.viewH;
+    const t = state.timeSec;
+    const distE = Math.hypot(state.px - state.ex, state.py - state.ey);
+    const proximity = state.jumpscareActive ? 1.0 : clamp(1 - (distE - 1.5) / 10.5, 0, 1);
+
+    let flicker = 0.96 + 0.04 * Math.sin(t * 19) * Math.sin(t * 7.3);
+    if (proximity > 0.2 && Math.sin(t * 37) > 0.35) flicker = 0.52;
+
+    const bob = state.jumpscareActive ? 0 : Math.sin(state.bobPhase) * (h * (state.isSprinting ? 0.016 : 0.010));
+    const horizon = Math.floor(h * (0.5 + state.pitch) + bob);
+    const posZ = 0.5 * h;
+
+    const rayDirX0 = state.dirX - state.planeX;
+    const rayDirY0 = state.dirY - state.planeY;
+    const rayDirX1 = state.dirX + state.planeX;
+    const rayDirY1 = state.dirY + state.planeY;
+
+    // 24-bit zemin ve tavan
+    for (let y = 0; y < h; y++) {
+      const isFloor = y >= horizon;
+      const p = isFloor ? (y - horizon) : (horizon - y);
+      const rowDist = p === 0 ? 100 : (posZ / Math.abs(p));
+      const fog = Math.exp(-rowDist * 0.16) * flicker;
+
+      const stepX = rowDist * (rayDirX1 - rayDirX0) / w;
+      const stepY = rowDist * (rayDirY1 - rayDirY0) / w;
+      let fx = state.px + rowDist * rayDirX0;
+      let fy = state.py + rowDist * rayDirY0;
+
+      const baseTex = isFloor ? textures.floorTex : textures.ceilTex;
+      const reflStr = isFloor ? clamp((1 - rowDist * 0.08) * 0.45, 0.05, 0.45) : 0;
+
+      for (let x = 0; x < w; x++) {
+        const tx = Math.floor(fx * TEX_SIZE) & TEX_MASK;
+        const ty = Math.floor(fy * TEX_SIZE) & TEX_MASK;
+        const ti = (ty * TEX_SIZE + tx) * 3;
+        let r = baseTex[ti] * fog;
+        let g = baseTex[ti + 1] * fog;
+        let b = baseTex[ti + 2] * fog;
+
+        if (isFloor && reflStr > 0.01) {
+          const ripple = 0.5 + 0.5 * Math.sin(fx * 9 + fy * 7 + t * 3.2);
+          const light = (195 + ripple * 55) * fog * reflStr;
+          r += light;
+          g += light * 0.92;
+          b += light * 0.65;
+        }
+
+        put24(x, y, r, g, b);
+        fx += stepX;
+        fy += stepY;
+      }
+    }
+
+    // 24-bit duvarlar ve zemin yansimalari
+    for (let x = 0; x < w; x++) {
+      const camX = (2 * x) / w - 1;
+      const rdx = state.dirX + state.planeX * camX;
+      const rdy = state.dirY + state.planeY * camX;
+
+      let mx = Math.floor(state.px);
+      let my = Math.floor(state.py);
+      const ddx = Math.abs(1 / (Math.abs(rdx) < 1e-5 ? 1e-5 : rdx));
+      const ddy = Math.abs(1 / (Math.abs(rdy) < 1e-5 ? 1e-5 : rdy));
+
+      let stepX, stepY, sdx, sdy;
+      if (rdx < 0) { stepX = -1; sdx = (state.px - mx) * ddx; }
+      else         { stepX = 1;  sdx = (mx + 1 - state.px) * ddx; }
+      if (rdy < 0) { stepY = -1; sdy = (state.py - my) * ddy; }
+      else         { stepY = 1;  sdy = (my + 1 - state.py) * ddy; }
+
+      let hit = 0, side = 0, cell = 1;
+      while (!hit) {
+        if (sdx < sdy) { sdx += ddx; mx += stepX; side = 0; }
+        else           { sdy += ddy; my += stepY; side = 1; }
+        if (mx < 0 || my < 0 || mx >= MAP_SIZE || my >= MAP_SIZE) {
+          hit = 1; cell = 1; break;
+        }
+        cell = state.map[my * MAP_SIZE + mx];
+        if (cell > 0) hit = 1;
+      }
+
+      const perpDist = Math.max(0.05, side === 0 ? (sdx - ddx) : (sdy - ddy));
+      zBuf[x] = perpDist;
+
+      const lineH = Math.floor(h / perpDist);
+      const rawTop = (-lineH >> 1) + horizon;
+      const rawBot = (lineH >> 1) + horizon;
+      const drawStart = clamp(rawTop, 0, h - 1);
+      const drawEnd   = clamp(rawBot, 0, h - 1);
+
+      let wallX = side === 0 ? (state.py + perpDist * rdy) : (state.px + perpDist * rdx);
+      wallX -= Math.floor(wallX);
+      const tx = Math.floor(wallX * TEX_SIZE) & TEX_MASK;
+
+      let wTex = textures.wall1;
+      if (cell === 2) wTex = textures.wall2;
+      else if (cell === 3) wTex = textures.wall3;
+      else if (cell === 4) wTex = textures.gateTex;
+
+      const fog = Math.exp(-perpDist * 0.16) * flicker * (side === 1 ? 0.82 : 1.0);
+      const step = TEX_SIZE / Math.max(1, lineH);
+      let texPos = (drawStart - horizon + lineH * 0.5) * step;
+
+      for (let y = drawStart; y <= drawEnd; y++) {
+        const ty = Math.floor(texPos) & TEX_MASK;
+        texPos += step;
+        const ti = (ty * TEX_SIZE + tx) * 3;
+        const wr = wTex[ti] * fog;
+        const wg = wTex[ti + 1] * fog;
+        const wb = wTex[ti + 2] * fog;
+
+        put24(x, y, wr, wg, wb);
+
+        const reflY = rawBot + (rawBot - y);
+        if (reflY > rawBot && reflY < h) {
+          const fade = clamp(1 - (reflY - rawBot) / Math.max(1, h - rawBot), 0, 1);
+          blend24(x, reflY, wr * 0.88, wg * 0.88, wb * 0.88, fade * 0.30);
+        }
+      }
+    }
+
+    // 24-bit bufferi ImageData'ya yaz
+    for (let i = 0, p = 0; i < buf24.length; i += 3, p += 4) {
+      pixels[p]     = buf24[i];
+      pixels[p + 1] = buf24[i + 1];
+      pixels[p + 2] = buf24[i + 2];
+      pixels[p + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    const invDet = 1 / (state.planeX * state.dirY - state.dirX * state.planeY);
+
+    // 8 Anahtar
+    for (const k of state.keys) {
+      if (k.collected) continue;
+      const sx = k.x - state.px;
+      const sy = k.y - state.py;
+      const transX = invDet * (state.dirY * sx - state.dirX * sy);
+      const transY = invDet * (-state.planeY * sx + state.planeX * sy);
+      if (transY <= 0.25) continue;
+
+      const cx = Math.floor((w * 0.5) * (1 + transX / transY));
+      const col = clamp(cx, 0, w - 1);
+      if (transY >= zBuf[col]) continue;
+
+      const radius = clamp(Math.floor((h / transY) * 0.08), 3, 28);
+      const cy = horizon + Math.floor((h / transY) * 0.14);
+      const pulse = 0.85 + 0.15 * Math.sin(t * 6 + k.x);
+
+      const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, radius);
+      grad.addColorStop(0, `rgba(255, 240, 140, ${0.95 * pulse})`);
+      grad.addColorStop(0.5, `rgba(245, 195, 55, ${0.65 * pulse})`);
+      grad.addColorStop(1, "rgba(245, 195, 55, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Canavar ve jumpscare
+    {
+      const sx = state.ex - state.px;
+      const sy = state.ey - state.py;
+      const transX = invDet * (state.dirY * sx - state.dirX * sy);
+      const transY = invDet * (-state.planeY * sx + state.planeX * sy);
+      if (transY > 0.25) {
+        const col = clamp(Math.floor((w * 0.5) * (1 + transX / transY)), 0, w - 1);
+        if (state.jumpscareActive || transY < zBuf[col]) {
+          const spH = state.jumpscareActive ? h * 1.45 : Math.abs(h / transY) * 1.18;
+          const spW = spH * 0.42;
+          const jx = Math.sin(t * 53) * Math.cos(t * 27) * (state.jumpscareActive ? 28 : 2 + proximity * 7);
+          const jy = Math.cos(t * 43) * (state.jumpscareActive ? 20 : 1.5 + proximity * 4);
+          const cx = (w * 0.5) * (1 + transX / transY) + jx;
+          const top = (state.jumpscareActive ? h * 0.04 : horizon - spH * 0.58) + jy;
+          const sway = Math.sin(state.eTwitch) * spW * 0.22;
+
+          if (state.jumpscareActive) {
+            ctx.save();
+            ctx.fillStyle = Math.sin(t * 90) > 0 ? "rgba(120, 8, 8, 0.52)" : "rgba(8, 8, 10, 0.72)";
+            ctx.fillRect(0, 0, w, h);
+            ctx.restore();
+          }
+
+          ctx.save();
+          ctx.fillStyle = "rgba(8, 7, 9, 0.98)";
+          ctx.fillRect(cx - spW * 0.16, top + spH * 0.04, spW * 0.32, spH * 0.16);
+          ctx.fillRect(cx - spW * 0.38, top + spH * 0.20, spW * 0.76, spH * 0.10);
+          ctx.fillRect(cx - spW * 0.22, top + spH * 0.30, spW * 0.44, spH * 0.32);
+          ctx.fillRect(cx - spW * 0.46 + sway, top + spH * 0.26, spW * 0.18, spH * 0.62);
+          ctx.fillRect(cx + spW * 0.28 - sway, top + spH * 0.26, spW * 0.18, spH * 0.62);
+          ctx.fillRect(cx - spW * 0.24, top + spH * 0.62, spW * 0.18, spH * 0.36);
+          ctx.fillRect(cx + spW * 0.06, top + spH * 0.62, spW * 0.18, spH * 0.36);
+
+          const eyeR = Math.max(2, spW * (state.jumpscareActive ? 0.065 : 0.045));
+          ctx.fillStyle = state.jumpscareActive ? "rgba(255, 65, 55, 0.96)" : "rgba(238, 244, 210, 0.88)";
+          ctx.fillRect(cx - spW * 0.11 - eyeR, top + spH * 0.10, eyeR * 2, eyeR * 2);
+          ctx.fillRect(cx + spW * 0.11 - eyeR, top + spH * 0.10, eyeR * 2, eyeR * 2);
+          ctx.restore();
+        }
+      }
+    }
+
+    // Baraj kapagina saklaninca disariya bakma yarigi
+    if (state.isHidden && !state.jumpscareActive) {
+      const slitTop = h * 0.34;
+      const slitBot = h * 0.66;
+      const slitLeft = w * 0.18;
+      const slitRight = w * 0.82;
+
+      ctx.save();
+      ctx.fillStyle = "rgba(12, 14, 16, 0.88)";
+      ctx.fillRect(0, 0, w, slitTop);
+      ctx.fillRect(0, slitBot, w, h - slitBot);
+      ctx.fillRect(0, slitTop, slitLeft, slitBot - slitTop);
+      ctx.fillRect(slitRight, slitTop, w - slitRight, slitBot - slitTop);
+
+      ctx.fillStyle = "rgba(38, 42, 46, 0.92)";
+      for (let x = slitLeft + 26; x < slitRight; x += 48) {
+        ctx.fillRect(x, slitTop, 7, slitBot - slitTop);
+      }
+      ctx.restore();
+    }
+
+    const collected = state.keys.filter(k => k.collected).length;
+    const remaining = Math.max(0, TOTAL_KEYS - collected);
+    staminaFill.style.width = `${state.stamina}%`;
+    sanityFill.style.width  = `${state.sanity}%`;
+    keysFill.style.width    = `${(remaining / TOTAL_KEYS) * 100}%`;
+    staminaTxt.textContent  = `STAMINA: ${Math.floor(state.stamina)}%`;
+    sanityTxt.textContent   = `AKIL SAGLIGI: ${Math.floor(state.sanity)}%`;
+    keysTxt.textContent     = `KALAN ANAHTAR: ${remaining} / ${TOTAL_KEYS}`;
+    hideBadge.style.display = (state.isHidden && !state.jumpscareActive) ? "block" : "none";
+
+    const nearKey = findNearbyKey(1.65);
+    const nearGate = findNearbyGate(1.85);
+    if (state.jumpscareActive) {
+      promptEl.style.display = "none";
+    } else if (nearKey >= 0 && !state.isHidden) {
+      promptEl.style.display = "block";
+      promptEl.textContent = "[P] Anahtari Topla";
+    } else if (state.isHidden) {
+      promptEl.style.display = "block";
+      promptEl.textContent = "[R] Baraj Kapagindan Cik (Q/E/I/K veya Fare ile Bak)";
+    } else if (nearGate >= 0) {
+      promptEl.style.display = "block";
+      promptEl.textContent = "[R] Baraj Kapagina Saklan";
+    } else {
+      promptEl.style.display = "none";
+    }
+  }
+
+  window.addEventListener("resize", resize);
+  window.addEventListener("keydown", e => {
+    state.keysDown[e.code] = true;
+    ensureAudio();
+  });
+  window.addEventListener("keyup", e => {
+    state.keysDown[e.code] = false;
+  });
+
+  canvas.addEventListener("mousemove", e => {
+    if (state.gameOver || state.won || state.jumpscareActive) return;
+    if (document.pointerLockElement === canvas) {
+      rotatePlayer(e.movementX * (state.isHidden ? 0.0022 : 0.0038));
+      pitchPlayer(-e.movementY * 0.0018);
+    } else if (e.buttons & 1) {
+      if (state.lastMouseX !== null && state.lastMouseY !== null) {
+        rotatePlayer((e.clientX - state.lastMouseX) * (state.isHidden ? 0.0028 : 0.0045));
+        pitchPlayer(-(e.clientY - state.lastMouseY) * 0.0022);
+      }
+      state.lastMouseX = e.clientX;
+      state.lastMouseY = e.clientY;
+    } else {
+      state.lastMouseX = null;
+      state.lastMouseY = null;
+    }
+  });
+
+  canvas.addEventListener("click", () => {
+    ensureAudio();
+    if (!state.gameOver && !state.won && !state.jumpscareActive && canvas.requestPointerLock) {
+      try { canvas.requestPointerLock(); } catch (_) {}
+    }
+  });
+
+  restartBtn.addEventListener("click", () => {
+    buildWorld();
+  });
+
+  resize();
+  buildWorld();
+
+  let prev = performance.now();
+  function loop(now) {
+    const dt = clamp((now - prev) / 1000, 0, 0.05);
+    prev = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
